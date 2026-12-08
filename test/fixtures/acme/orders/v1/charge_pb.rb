@@ -2,12 +2,14 @@
 
 require 'google/protobuf'
 require 'google/protobuf/descriptor_pb'
+require 'google/protobuf/timestamp_pb'
 
 pool = Google::Protobuf::DescriptorPool.generated_pool
 unless pool.lookup('acme.orders.v1.ChargeRequest')
   fdp = Google::Protobuf::FileDescriptorProto.new(
     name: 'acme/orders/v1/charge.proto',
     package: 'acme.orders.v1',
+    dependency: ['google/protobuf/timestamp.proto'],
     syntax: 'proto3',
     message_type: [
       Google::Protobuf::DescriptorProto.new(
@@ -29,6 +31,10 @@ unless pool.lookup('acme.orders.v1.ChargeRequest')
           ),
           Google::Protobuf::FieldDescriptorProto.new(
             name: 'approved', number: 2, label: :LABEL_OPTIONAL, type: :TYPE_BOOL, json_name: 'approved',
+          ),
+          Google::Protobuf::FieldDescriptorProto.new(
+            name: 'created_at', number: 3, label: :LABEL_OPTIONAL, type: :TYPE_MESSAGE,
+            type_name: '.google.protobuf.Timestamp', json_name: 'createdAt'
           ),
         ],
       ),

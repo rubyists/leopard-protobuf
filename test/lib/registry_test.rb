@@ -40,4 +40,13 @@ class RegistryTest < Minitest::Test
     assert_equal ['acme.orders.v1.ChargeRequest', bytes], [type_name, from_hash]
     assert_equal msg, reg.decode(bytes, Acme::Orders::V1::ChargeRequest)
   end
+
+  def test_coerces_ruby_time_values_in_hashes_to_protobuf_timestamps
+    reg = Registry.new
+    now = Time.utc(2026, 12, 8, 13, 54, 34, 123_456)
+    bytes, = reg.encode({ charged: 500, approved: true, created_at: now }, schema: Acme::Orders::V1::ChargeResponse)
+    decoded = reg.decode(bytes, Acme::Orders::V1::ChargeResponse)
+
+    assert_equal [500, now.to_i, 123_456_000], [decoded.charged, decoded.created_at.seconds, decoded.created_at.nanos]
+  end
 end

@@ -136,7 +136,7 @@ module Rubyists
         # Coerces a Protobuf message instance or Hash (+ schema) into a Protobuf message instance.
         #
         # Uses `decode_json` for Hash payloads so Proto3 JSON conventions (`int64` strings, nested messages,
-        # timestamps, and enums) round-trip cleanly across JSON stores such as `IdempotencyMiddleware`.
+        # RFC 3339 timestamps from Ruby `Time`, and enums) round-trip cleanly across JSON stores.
         #
         # @param payload [Object] Candidate payload.
         # @param schema [Class, nil] Target Protobuf message class for Hash payloads.
@@ -144,9 +144,24 @@ module Rubyists
         # @return [Google::Protobuf::MessageExts, nil]
         def coerce_message(payload, schema)
           return payload if payload.is_a?(Google::Protobuf::MessageExts)
-          return schema.decode_json(JSON.generate(payload)) if schema && payload.is_a?(Hash)
+          return schema.decode_json(JSON.generate(normalize_json_value(payload))) if schema && payload.is_a?(Hash)
 
           nil
+        end
+
+        # Recursively normalizes Ruby values (such as `Time` -> RFC 3339 UTC) for Proto3 JSON decoding.
+        #
+        # @param value [Object] Candidate field value.
+        #
+        # @return [Object]
+        def normalize_json_value(value)
+          case value
+          when Time then value.utc.strftime('%Y-%m-%dT%H:%M:%S.%9NZ')
+          when Google::Protobuf::MessageExts then JSON.parse(value.to_json)
+          when Hash then value.transform_values { |v| normalize_json_value(v) }
+          when Array then value.map { |v| normalize_json_value(v) }
+          else value
+          end
         end
       end
     end
