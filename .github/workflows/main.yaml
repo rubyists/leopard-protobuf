@@ -1,0 +1,34 @@
+name: Ruby
+
+on:
+  workflow_call:
+
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    name: Ruby ${{ matrix.ruby }}
+    strategy:
+      matrix:
+        ruby:
+          - '3.4'
+          - '4.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: false
+      - name: Install dependencies
+        run: bundle install --jobs 4 --retry 3
+        env:
+          LEOPARD_GIT_BRANCH: feat/leopard-client
+      - name: Run CI task
+        run: bundle exec rake ci
+        env:
+          LEOPARD_GIT_BRANCH: feat/leopard-client
+          NATS_URI: nats://127.0.0.1:4222
+          LEOPARD_NATS_URL: nats://127.0.0.1:4222
+          NATS_NAME: leopard-protobuf-nats
