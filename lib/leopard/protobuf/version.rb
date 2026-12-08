@@ -7,7 +7,9 @@ module Rubyists
     # External Rack-style Protobuf codec middleware for Leopard servers and clients.
     module Protobuf
       # Current gem version.
+      # x-release-please-start-version
       VERSION = '0.1.0'
+      # x-release-please-end
     end
   end
 end
