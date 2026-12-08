@@ -1,0 +1,51 @@
+= Leopard::Protobuf
+
+External Rack-style Protobuf codec middleware for `Rubyists::Leopard` servers (`NatsApiServer`) and clients (`Client`), built on `google-protobuf (~> 4.0)`.
+
+== Features
+
+* *Zero core coupling*: keeps `google-protobuf` and schema-registry SDK gems outside core `leopard`
+* *Header-first, subject-fallback resolution*: resolves Protobuf message classes from the `Leopard-Proto-Type` wire header via `Google::Protobuf::DescriptorPool.generated_pool`, falling back to a per-subject schema map for interoperability with Go/Python publishers that omit type headers
+* *Lazy schema-registry loading*: optional `loader:` hook lets services lazy-require `*_pb.rb` files from a generated Ruby SDK gem on first encounter instead of eager-loading all schemas at boot
+* *Full transport coverage*: works across Service API request/reply, JetStream events, durable KV replies (`reply: true` / `#fetch_reply`), and `IdempotencyMiddleware` replay
+
+== Usage
+
+[source,ruby]
+----
+require 'leopard'
+require 'leopard/protobuf'
+require 'acme/orders/v1/charge_pb' # from your proto schema registry gem
+
+# Server (header-first with optional subject fallback for non-Leopard publishers)
+class BillingServer
+  include Rubyists::Leopard::NatsApiServer
+
+  use Rubyists::Leopard::Protobuf::ServerMiddleware,
+    schemas: {
+      'orders.v1.charge' => {
+        request: Acme::Orders::V1::ChargeRequest,
+        response: Acme::Orders::V1::ChargeResponse,
+      },
+    }
+
+  endpoint :charge, subject: 'orders.v1.charge' do |msg|
+    # msg.data is a decoded Acme::Orders::V1::ChargeRequest
+    Success(Acme::Orders::V1::ChargeResponse.new(charged: msg.data.amount_cents, approved: true))
+  end
+end
+
+# Client (works across :service_api, :jetstream, and reply: true)
+client = Rubyists::Leopard::Client.new(nats_url: 'nats://127.0.0.1:4222') do |cfg|
+  cfg.use Rubyists::Leopard::Protobuf::ClientMiddleware
+end
+
+req = Acme::Orders::V1::ChargeRequest.new(order_id: 'ord-1', amount_cents: 4200)
+res = client.call('orders.v1.charge', req, reply: true)
+res.value!.data # => <Acme::Orders::V1::ChargeResponse: charged: 4200, approved: true>
+----
+
+== Wire Headers
+
+* `Content-Type: application/x-protobuf`
+* `Leopard-Proto-Type: <package.MessageName>` (e.g. `acme.orders.v1.ChargeRequest`)

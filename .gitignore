@@ -1,0 +1,11 @@
+*.gem
+*.rbc
+*.swp
+/.bundle/
+/.yardoc/
+/doc/
+/pkg/
+/tmp/
+/vendor/
+Gemfile.lock
+.rubocop_cache
