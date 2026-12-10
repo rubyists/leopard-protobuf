@@ -30,5 +30,5 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   spec.add_dependency 'google-protobuf', '~> 4.0'
-  spec.add_dependency 'leopard', '>= 0.3'
+  spec.add_dependency 'leopard', '>= 0.4.0'
 end

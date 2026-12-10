@@ -1,29 +1,32 @@
 # frozen_string_literal: true
 
-require 'dry/monads'
+require 'leopard/codec_middleware'
 require_relative 'registry'
 
 module Rubyists
   module Leopard
     module Protobuf
-      # Rack-style Leopard client middleware that encodes outbound Protobuf requests to binary wire bytes
+      # Rack-style Leopard client codec middleware that encodes outbound Protobuf requests to binary wire bytes
       # and decodes inbound Protobuf replies (Service API or durable JetStream KV) into typed messages.
-      class ClientMiddleware
-        include Dry::Monads[:result]
+      class ClientMiddleware < Rubyists::Leopard::CodecMiddleware
+        # Declares the Protobuf type header as a safe response header owned by this codec.
+        #
+        # @return [Array<String>]
+        def self.response_headers = [Registry::TYPE_HEADER].freeze
 
         # Builds a Protobuf client middleware instance.
         #
         # @param app [#call] Next middleware or dispatcher in the Leopard client chain.
-        # @param registry [Registry, nil] Optional pre-built {Registry} instance.
-        # @param pool [Google::Protobuf::DescriptorPool, nil] Optional descriptor pool override.
-        # @param schemas [Hash, #call] Optional subject fallback map or callable.
-        # @param loader [#call, nil] Optional lazy schema-file loader.
+        # @param options [Hash] Configuration options (`:registry`, `:pool`, `:schemas`, `:loader`).
+        # @param kwargs [Hash] Keyword configuration options merged over `options`.
         #
         # @return [void]
-        def initialize(app, registry: nil, pool: nil, schemas: {}, loader: nil)
-          @app = app
-          @registry = registry || Registry.new(
-            pool: pool || Google::Protobuf::DescriptorPool.generated_pool, schemas:, loader:,
+        def initialize(app, options = {}, **kwargs)
+          super
+          @registry = @options[:registry] || Registry.new(
+            pool: @options[:pool] || Google::Protobuf::DescriptorPool.generated_pool,
+            schemas: @options.fetch(:schemas, {}),
+            loader: @options[:loader],
           )
         end
 
@@ -34,7 +37,19 @@ module Rubyists
         # @return [Dry::Monads::Result]
         def call(request)
           encode_outbound!(request)
-          decode_inbound(request, @app.call(request))
+          decode_inbound(request.subject, @app.call(request))
+        end
+
+        # Decodes a fetched durable reply (`Success(Client::Response)`) without running outbound request encoding.
+        #
+        # Invoked by `Rubyists::Leopard::Client#fetch_reply` when recovering stored JetStream KV replies.
+        #
+        # @param result [Dry::Monads::Result] Fetched durable reply result.
+        #
+        # @return [Dry::Monads::Result]
+        def decode_response(result)
+          subject = result.success? && result.value!.respond_to?(:subject) ? result.value!.subject : nil
+          decode_inbound(subject, result)
         end
 
         private
@@ -51,23 +66,23 @@ module Rubyists
 
           bytes, type_name = encoded
           request.payload = bytes
-          request.headers[Registry::CONTENT_TYPE_HEADER] = Registry::CONTENT_TYPE
-          request.headers[Registry::TYPE_HEADER] = type_name
+          set_content_type(request, Registry::CONTENT_TYPE)
+          set_header(request, Registry::TYPE_HEADER, type_name)
         end
 
         # Decodes inbound binary Protobuf response payloads into typed message instances.
         #
-        # @param request [Rubyists::Leopard::Client::Request] Outbound request.
-        # @param result [Dry::Monads::Result] Downstream transport result.
+        # @param subject [String, nil] Target NATS subject for schema fallback resolution.
+        # @param result [Dry::Monads::Result] Downstream transport or fetched reply result.
         #
         # @return [Dry::Monads::Result]
-        def decode_inbound(request, result)
+        def decode_inbound(subject, result)
           return result unless result.is_a?(Dry::Monads::Success)
 
           response = result.value!
-          return result unless response.data.is_a?(String)
+          return result unless response.respond_to?(:data) && response.data.is_a?(String)
 
-          res_class = resolve_response_class(request, response)
+          res_class = resolve_response_class(subject, response)
           return result unless res_class
 
           Success(response.with(data: @registry.decode(response.data, res_class)))
@@ -75,15 +90,15 @@ module Rubyists
 
         # Resolves the response message class from response headers first, falling back to subject schemas.
         #
-        # @param request [Rubyists::Leopard::Client::Request] Outbound request.
+        # @param subject [String, nil] Target NATS subject.
         # @param response [Rubyists::Leopard::Client::Response] Inbound response.
         #
         # @return [Class, nil]
-        def resolve_response_class(request, response)
-          return nil unless @registry.protobuf_content_type?(response.headers) ||
-                            @registry.resolve(subject: request.subject, direction: :response)
+        def resolve_response_class(subject, response)
+          proto_header = content_type(response).to_s.downcase.include?('protobuf')
+          return nil unless proto_header || @registry.resolve(subject:, direction: :response)
 
-          @registry.resolve(subject: request.subject, direction: :response, headers: response.headers)
+          @registry.resolve(subject:, direction: :response, headers: response.headers)
         end
       end
     end

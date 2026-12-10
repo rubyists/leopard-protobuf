@@ -3,11 +3,7 @@
 source 'https://rubygems.org'
 
 local_leopard = File.expand_path('../..', __dir__)
-if ENV['LEOPARD_LOCAL'] != '0' && File.exist?(File.join(local_leopard, 'leopard.gemspec'))
-  gem 'leopard', path: local_leopard
-elsif ENV['LEOPARD_GIT_BRANCH']
-  gem 'leopard', github: 'rubyists/leopard', branch: ENV['LEOPARD_GIT_BRANCH']
-end
+gem 'leopard', path: local_leopard if ENV['LEOPARD_LOCAL'] != '0' && File.exist?(File.join(local_leopard, 'leopard.gemspec'))
 
 gemspec
 
