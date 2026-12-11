@@ -1,32 +1,34 @@
 # frozen_string_literal: true
 
-require 'dry/monads'
+require 'leopard/codec_middleware'
 require_relative 'registry'
 
 module Rubyists
   module Leopard
     module Protobuf
-      # Rack-style Leopard server middleware that decodes inbound Protobuf requests into typed
+      # Rack-style Leopard server codec middleware that decodes inbound Protobuf requests into typed
       # messages on `wrapper.data` and encodes outbound `Success` Protobuf responses to binary wire bytes.
-      class ServerMiddleware
-        include Dry::Monads[:result]
+      class ServerMiddleware < Rubyists::Leopard::CodecMiddleware
+        # Declares the Protobuf type header as a safe response header owned by this codec.
+        #
+        # @return [Array<String>]
+        def self.response_headers = [Registry::TYPE_HEADER].freeze
 
         # Builds a Protobuf server middleware instance.
         #
         # @param app [#call] Next middleware or handler in the Leopard server chain.
-        # @param registry [Registry, nil] Optional pre-built {Registry} instance.
-        # @param pool [Google::Protobuf::DescriptorPool, nil] Optional descriptor pool override.
-        # @param schemas [Hash, #call] Optional subject fallback map or callable.
-        # @param loader [#call, nil] Optional lazy schema-file loader.
-        # @param strict [Boolean] Reject non-Protobuf requests with `Failure(code: '400')` when `true`.
+        # @param options [Hash] Configuration options (`:registry`, `:pool`, `:schemas`, `:loader`, `:strict`).
+        # @param kwargs [Hash] Keyword configuration options merged over `options`.
         #
         # @return [void]
-        def initialize(app, registry: nil, pool: nil, schemas: {}, loader: nil, strict: false) # rubocop:disable Metrics/ParameterLists
-          @app = app
-          @registry = registry || Registry.new(
-            pool: pool || Google::Protobuf::DescriptorPool.generated_pool, schemas:, loader:,
+        def initialize(app, options = {}, **kwargs)
+          super
+          @registry = @options[:registry] || Registry.new(
+            pool: @options[:pool] || Google::Protobuf::DescriptorPool.generated_pool,
+            schemas: @options.fetch(:schemas, {}),
+            loader: @options[:loader],
           )
-          @strict = strict
+          @strict = @options.fetch(:strict, false)
         end
 
         # Decodes an inbound Protobuf request, invokes downstream middleware/handler, and encodes Protobuf replies.
@@ -44,22 +46,41 @@ module Rubyists
 
         private
 
-        # Decodes `wrapper.raw.data` onto `wrapper.data` when the request carries Protobuf headers or matches a schema.
+        # Decodes `wrapper.data` when the request carries Protobuf headers or matches a configured subject schema.
         #
         # @param wrapper [Rubyists::Leopard::MessageWrapper] Wrapped inbound message.
         # @param subject [String, nil] Message subject.
         #
-        # @return [Dry::Monads::Failure, nil] Failure result on decode/type error, or `nil` on success/passthrough.
+        # @return [Dry::Monads::Failure, nil] Terminal 400 rejection on decode/type error, or `nil` on success/passthrough.
         def decode_inbound!(wrapper, subject)
-          proto_header = @registry.protobuf_content_type?(wrapper.headers)
           req_class = @registry.resolve(subject:, direction: :request, headers: wrapper.headers)
-          return nil unless proto_header || req_class || @strict
-          return Failure(code: '400', error: "Unknown Protobuf request type for #{subject}") unless req_class
+          return nil unless protobuf_request?(wrapper, req_class)
+          return reject("Unknown Protobuf request type for #{subject}") unless req_class
 
-          wrapper.data = @registry.decode(wrapper.raw.data, req_class)
-          nil
+          decode_payload!(wrapper, req_class)
         rescue Google::Protobuf::ParseError => e
-          Failure(code: '400', error: "Invalid Protobuf payload: #{e.message}")
+          reject("Invalid Protobuf payload: #{e.message}")
+        end
+
+        # Reports whether this middleware should handle decoding for `wrapper`.
+        #
+        # @param wrapper [Rubyists::Leopard::MessageWrapper] Wrapped inbound message.
+        # @param req_class [Class, nil] Resolved request Protobuf class.
+        #
+        # @return [Boolean]
+        def protobuf_request?(wrapper, req_class)
+          content_type(wrapper).to_s.downcase.include?('protobuf') || !req_class.nil? || @strict
+        end
+
+        # Decodes `wrapper.data` onto `wrapper` when it still holds raw wire bytes (or `nil`).
+        #
+        # @param wrapper [Rubyists::Leopard::MessageWrapper] Wrapped inbound message.
+        # @param req_class [Class] Target Protobuf message class.
+        #
+        # @return [nil]
+        def decode_payload!(wrapper, req_class)
+          wrapper.data = @registry.decode(wrapper.data, req_class) if wrapper.data.nil? || wrapper.data.is_a?(String)
+          nil
         end
 
         # Encodes `Success` Protobuf (or schema-mapped Hash) payloads to binary bytes and stamps wire headers.
@@ -77,8 +98,8 @@ module Rubyists
           return result unless encoded
 
           bytes, type_name = encoded
-          wrapper.headers[Registry::CONTENT_TYPE_HEADER] = Registry::CONTENT_TYPE
-          wrapper.headers[Registry::TYPE_HEADER] = type_name
+          set_content_type(wrapper, Registry::CONTENT_TYPE)
+          set_header(wrapper, Registry::TYPE_HEADER, type_name)
           Success(bytes)
         end
 

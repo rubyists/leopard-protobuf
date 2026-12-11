@@ -1,13 +1,15 @@
 = Leopard::Protobuf
 
-External Rack-style Protobuf codec middleware for `Rubyists::Leopard` servers (`NatsApiServer`) and clients (`Client`), built on `google-protobuf (~> 4.0)`.
+External Rack-style Protobuf codec middleware for `Rubyists::Leopard` (`>= 0.4.0`) servers (`NatsApiServer`) and clients (`Client`), built on `Rubyists::Leopard::CodecMiddleware` and `google-protobuf (~> 4.0)`.
 
 == Features
 
+* *Built on `CodecMiddleware`*: both `ServerMiddleware` and `ClientMiddleware` inherit from `Rubyists::Leopard::CodecMiddleware`, automatically suppressing Leopard's deprecated implicit JSON fallback, declaring `Leopard-Proto-Type` as a safe KV response header, and terminating malformed JetStream frames with permanent `400` rejections
 * *Zero core coupling*: keeps `google-protobuf` and schema-registry SDK gems outside core `leopard`
 * *Header-first, subject-fallback resolution*: resolves Protobuf message classes from the `Leopard-Proto-Type` wire header via `Google::Protobuf::DescriptorPool.generated_pool`, falling back to a per-subject schema map for interoperability with Go/Python publishers that omit type headers
 * *Lazy schema-registry loading*: optional `loader:` hook lets services lazy-require `*_pb.rb` files from a generated Ruby SDK gem on first encounter instead of eager-loading all schemas at boot
-* *Full transport coverage*: works across Service API request/reply, JetStream events, durable KV replies (`reply: true` / `#fetch_reply`), and `IdempotencyMiddleware` replay
+* *Full transport coverage*: works across Service API request/reply, JetStream events, durable KV replies (`reply: true` and `Client#fetch_reply` via `#decode_response`), and `IdempotencyMiddleware` replay
+* *Composable with other codecs*: passes non-Protobuf frames through untouched (unless `strict: true`) so `ServerMiddleware` and `Rubyists::Leopard::JsonMiddleware` can coexist on the same stack
 
 == Usage
 
@@ -20,6 +22,10 @@ require 'acme/orders/v1/charge_pb' # from your proto schema registry gem
 # Server (header-first with optional subject fallback for non-Leopard publishers)
 class BillingServer
   include Rubyists::Leopard::NatsApiServer
+
+  # Register IdempotencyMiddleware before ServerMiddleware when keying on Nats-Msg-Id
+  # so cached binary Protobuf bytes and Leopard-Proto-Type replay directly from KV.
+  use Rubyists::Leopard::IdempotencyMiddleware, bucket: 'billing_idempotency', ttl: 60
 
   use Rubyists::Leopard::Protobuf::ServerMiddleware,
     schemas: {
@@ -35,14 +41,18 @@ class BillingServer
   end
 end
 
-# Client (works across :service_api, :jetstream, and reply: true)
+# Client (works across :service_api, :jetstream, reply: true, and #fetch_reply)
 client = Rubyists::Leopard::Client.new(nats_url: 'nats://127.0.0.1:4222') do |cfg|
   cfg.use Rubyists::Leopard::Protobuf::ClientMiddleware
 end
 
 req = Acme::Orders::V1::ChargeRequest.new(order_id: 'ord-1', amount_cents: 4200)
-res = client.call('orders.v1.charge', req, reply: true)
+res = client.call('orders.v1.charge', req, msg_id: 'charge-1', reply: true)
 res.value!.data # => <Acme::Orders::V1::ChargeResponse: charged: 4200, approved: true>
+
+# Recover a stored durable reply later without re-publishing
+recovered = client.fetch_reply('orders.v1.charge', 'charge-1')
+recovered.value!.data # => <Acme::Orders::V1::ChargeResponse: charged: 4200, approved: true>
 ----
 
 == Wire Headers

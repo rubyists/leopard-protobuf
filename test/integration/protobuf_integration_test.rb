@@ -102,8 +102,95 @@ module ProtobufIntegrationHelpers
   end
 end
 
+module ProtobufWorkerHelpers
+  NATS_URL = ProtobufIntegrationHelpers::NATS_URL
+  ServerMiddleware = ProtobufIntegrationHelpers::ServerMiddleware
+  ClientMiddleware = ProtobufIntegrationHelpers::ClientMiddleware
+
+  private
+
+  def start_proto_service_api_worker(names, schemas: {})
+    klass = build_service_class(names)
+    klass.use ServerMiddleware, schemas: schemas.dup
+    klass.endpoint(:charge, subject: names[:subject], &charge_response_handler)
+    boot_worker(klass, names)
+  end
+
+  def start_proto_js_worker(names, klass)
+    @js.add_stream(name: names[:stream], subjects: [names[:subject]])
+    @streams << names[:stream]
+    @buckets.push(names[:idem_bucket], names[:reply_bucket])
+    boot_worker(klass, names)
+    wait_for_consumer(names)
+  end
+
+  def build_idempotent_proto_class(names, executions)
+    klass = build_service_class(names)
+    klass.transport :jetstream, fetch_timeout: 0.25
+    klass.use ServerMiddleware, schemas: { names[:subject] => { response: Acme::Orders::V1::ChargeResponse } }
+    klass.use Rubyists::Leopard::IdempotencyMiddleware, bucket: names[:idem_bucket], ttl: 60, key: ->(m) { m.data.order_id }
+    klass.endpoint(:charge, subject: names[:subject], durable: names[:durable], &charge_response_handler(executions))
+    klass
+  end
+
+  def build_header_idempotent_proto_class(names, executions, warnings)
+    klass = build_service_class(names)
+    klass.config.logger = deprecation_spy_logger(warnings)
+    klass.transport :jetstream, fetch_timeout: 0.25
+    klass.use Rubyists::Leopard::IdempotencyMiddleware,
+      bucket: names[:idem_bucket], ttl: 60, key: ->(m) { m.headers['Idempotency-Key'] }
+    klass.use ServerMiddleware
+    klass.endpoint(:charge, subject: names[:subject], durable: names[:durable], &charge_response_handler(executions))
+    klass
+  end
+
+  def deprecation_spy_logger(warnings)
+    base = SemanticLogger[:PbIntegration]
+    Struct.new(:base, :warnings) do
+      def warn(msg = nil, ...)
+        warnings << msg if msg.to_s.include?('DEPRECATION')
+        base.warn(msg, ...)
+      end
+
+      def method_missing(name, ...) = base.public_send(name, ...)
+      def respond_to_missing?(name, include_private = false) = base.respond_to?(name, include_private)
+    end.new(base, warnings)
+  end
+
+  def charge_response_handler(executions = nil)
+    lambda do |msg|
+      executions&.push(msg.data.order_id)
+      Dry::Monads::Success(Acme::Orders::V1::ChargeResponse.new(charged: msg.data.amount_cents, approved: true))
+    end
+  end
+
+  def call_same_order_twice(names)
+    req = Acme::Orders::V1::ChargeRequest.new(order_id: 'ord-js', amount_cents: 7500)
+    Array.new(2) { new_proto_client.call(names[:subject], req, reply: { bucket: names[:reply_bucket], ttl: 60 }).value! }
+  end
+
+  def run_header_idempotency_scenario(names, executions, warnings)
+    start_proto_js_worker(names, build_header_idempotent_proto_class(names, executions, warnings))
+    req = Acme::Orders::V1::ChargeRequest.new(order_id: 'ord-hdr', amount_cents: 8800)
+    client = new_spy_proto_client(warnings)
+    opts = { headers: { 'Idempotency-Key' => 'idem-1' }, reply: { bucket: names[:reply_bucket], ttl: 60 } }
+    r1 = client.call(names[:subject], req, msg_id: 'msg-1', **opts).value!
+    r2 = client.call(names[:subject], req, msg_id: 'msg-2', **opts).value!
+    [r1, r2, client.fetch_reply(names[:subject], 'msg-1', bucket: names[:reply_bucket]).value!]
+  end
+
+  def new_spy_proto_client(warnings)
+    client = Rubyists::Leopard::Client.new(nats_url: NATS_URL, logger: deprecation_spy_logger(warnings)) do |cfg|
+      cfg.use ClientMiddleware
+    end
+    @clients << client
+    client
+  end
+end
+
 class ProtobufIntegrationTest < Minitest::Test
   include ProtobufIntegrationHelpers
+  include ProtobufWorkerHelpers
 
   def setup = setup_nats_context
   def teardown = teardown_nats_context
@@ -134,7 +221,7 @@ class ProtobufIntegrationTest < Minitest::Test
   def test_jetstream_durable_kv_reply_and_idempotency_replay_with_protobuf
     executions = Queue.new
     names = build_names
-    start_idempotent_proto_js_worker(names, executions)
+    start_proto_js_worker(names, build_idempotent_proto_class(names, executions))
     r1, r2 = call_same_order_twice(names)
 
     assert_equal [7500, 7500, true], [r1.data.charged, r2.data.charged, r2.data.approved]
@@ -142,41 +229,13 @@ class ProtobufIntegrationTest < Minitest::Test
     assert_empty executions
   end
 
-  private
+  def test_jetstream_header_keyed_idempotency_and_fetch_reply_without_deprecation_warnings
+    Rubyists::Leopard::JsonMiddleware.reset_deprecation_warnings!
+    executions = Queue.new
+    warnings = []
+    results = run_header_idempotency_scenario(build_names, executions, warnings)
 
-  def start_proto_service_api_worker(names, schemas: {})
-    klass = build_service_class(names)
-    klass.use ServerMiddleware, schemas: schemas.dup
-    klass.endpoint(:charge, subject: names[:subject], &charge_response_handler)
-    boot_worker(klass, names)
-  end
-
-  def start_idempotent_proto_js_worker(names, executions)
-    @js.add_stream(name: names[:stream], subjects: [names[:subject]])
-    @streams << names[:stream]
-    @buckets.push(names[:idem_bucket], names[:reply_bucket])
-    boot_worker(build_idempotent_proto_class(names, executions), names)
-    wait_for_consumer(names)
-  end
-
-  def build_idempotent_proto_class(names, executions)
-    klass = build_service_class(names)
-    klass.transport :jetstream, fetch_timeout: 0.25
-    klass.use ServerMiddleware, schemas: { names[:subject] => { response: Acme::Orders::V1::ChargeResponse } }
-    klass.use Rubyists::Leopard::IdempotencyMiddleware, bucket: names[:idem_bucket], ttl: 60, key: ->(m) { m.data.order_id }
-    klass.endpoint(:charge, subject: names[:subject], durable: names[:durable], &charge_response_handler(executions))
-    klass
-  end
-
-  def charge_response_handler(executions = nil)
-    lambda do |msg|
-      executions&.push(msg.data.order_id)
-      Dry::Monads::Success(Acme::Orders::V1::ChargeResponse.new(charged: msg.data.amount_cents, approved: true))
-    end
-  end
-
-  def call_same_order_twice(names)
-    req = Acme::Orders::V1::ChargeRequest.new(order_id: 'ord-js', amount_cents: 7500)
-    Array.new(2) { new_proto_client.call(names[:subject], req, reply: { bucket: names[:reply_bucket], ttl: 60 }).value! }
+    assert_equal([8800, 8800, 8800], results.map { |r| r.data.charged })
+    assert_equal ['ord-hdr', true, []], [Timeout.timeout(3) { executions.pop }, executions.empty?, warnings]
   end
 end
