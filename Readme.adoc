@@ -4,9 +4,9 @@ External Rack-style Protobuf codec middleware for `Rubyists::Leopard` (`>= 0.4.0
 
 == Features
 
-* *Built on `CodecMiddleware`*: both `ServerMiddleware` and `ClientMiddleware` inherit from `Rubyists::Leopard::CodecMiddleware`, automatically suppressing Leopard's deprecated implicit JSON fallback, declaring `Leopard-Proto-Type` as a safe KV response header, and terminating malformed JetStream frames with permanent `400` rejections
+* *Built on `CodecMiddleware`*: both `ServerMiddleware` and `ClientMiddleware` inherit from `Rubyists::Leopard::CodecMiddleware`, automatically suppressing Leopard's deprecated implicit JSON fallback, declaring `Leopard-Protobuf-Class` as a safe KV response header, and terminating malformed JetStream frames with permanent `400` rejections
 * *Zero core coupling*: keeps `google-protobuf` and schema-registry SDK gems outside core `leopard`
-* *Header-first, subject-fallback resolution*: resolves Protobuf message classes from the `Leopard-Proto-Type` wire header via `Google::Protobuf::DescriptorPool.generated_pool`, falling back to a per-subject schema map for interoperability with Go/Python publishers that omit type headers
+* *Header-first, subject-fallback resolution*: resolves Protobuf message classes from the `Leopard-Protobuf-Class` wire header via `Google::Protobuf::DescriptorPool.generated_pool`, falling back to a per-subject schema map for interoperability with Go/Python publishers that omit type headers
 * *Lazy schema-registry loading*: optional `loader:` hook lets services lazy-require `*_pb.rb` files from a generated Ruby SDK gem on first encounter instead of eager-loading all schemas at boot
 * *Full transport coverage*: works across Service API request/reply, JetStream events, durable KV replies (`reply: true` and `Client#fetch_reply` via `#decode_response`), and `IdempotencyMiddleware` replay
 * *Composable with other codecs*: passes non-Protobuf frames through untouched (unless `strict: true`) so `ServerMiddleware` and `Rubyists::Leopard::JsonMiddleware` can coexist on the same stack
@@ -24,7 +24,7 @@ class BillingServer
   include Rubyists::Leopard::NatsApiServer
 
   # Register IdempotencyMiddleware before ServerMiddleware when keying on Nats-Msg-Id
-  # so cached binary Protobuf bytes and Leopard-Proto-Type replay directly from KV.
+  # so cached binary Protobuf bytes and Leopard-Protobuf-Class replay directly from KV.
   use Rubyists::Leopard::IdempotencyMiddleware, bucket: 'billing_idempotency', ttl: 60
 
   use Rubyists::Leopard::Protobuf::ServerMiddleware,
@@ -58,4 +58,4 @@ recovered.value!.data # => <Acme::Orders::V1::ChargeResponse: charged: 4200, app
 == Wire Headers
 
 * `Content-Type: application/x-protobuf`
-* `Leopard-Proto-Type: <package.MessageName>` (e.g. `acme.orders.v1.ChargeRequest`)
+* `Leopard-Protobuf-Class: <package.MessageName>` (e.g. `acme.orders.v1.ChargeRequest`)

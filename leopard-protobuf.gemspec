@@ -10,7 +10,7 @@ Gem::Specification.new do |spec|
 
   spec.summary = 'Protobuf server and client middleware for Leopard NATS services.'
   spec.description = 'Rack-style Protobuf codec middleware for Rubyists::Leopard servers and clients, ' \
-                     'resolving schemas via Leopard-Proto-Type headers and DescriptorPool with subject-map fallback.'
+                     'resolving schemas via Leopard-Protobuf-Class headers and DescriptorPool with subject-map fallback.'
   spec.homepage = 'https://github.com/rubyists/leopard-protobuf'
   spec.license = 'MIT'
   spec.required_ruby_version = '>= 3.3.0'

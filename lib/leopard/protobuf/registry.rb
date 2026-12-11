@@ -34,7 +34,7 @@ module Rubyists
 
         # Resolves a Protobuf message class for `subject` and `direction` (`:request` or `:response`).
         #
-        # Checks `Leopard-Proto-Type` header first via the descriptor pool, then falls back to `schemas`.
+        # Checks `Leopard-Protobuf-Class` header first via the descriptor pool, then falls back to `schemas`.
         #
         # @param subject [String, Symbol, nil] NATS subject.
         # @param direction [Symbol] `:request` or `:response`.
