@@ -92,9 +92,10 @@ class ProtobufMiddlewareTest < Minitest::Test
     wrapper = build_charge_wrapper('ord-9', 1500)
     result = ServerMiddleware.new(charge_handler).call(wrapper)
     decoded = Acme::Orders::V1::ChargeResponse.decode(result.value!)
+    reply_hdrs = wrapper.respond_to?(:reply_headers) ? wrapper.reply_headers : wrapper.headers
 
     assert_equal [1500, true, 'acme.orders.v1.ChargeResponse'],
-      [decoded.charged, decoded.approved, wrapper.headers[Registry::TYPE_HEADER]]
+      [decoded.charged, decoded.approved, reply_hdrs[Registry::TYPE_HEADER]]
   end
 
   def test_server_middleware_decodes_wrapper_data_from_outer_gunzip_middleware
