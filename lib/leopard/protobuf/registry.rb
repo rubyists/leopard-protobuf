@@ -15,8 +15,8 @@ module Rubyists
         # Canonical binary Protobuf content type.
         CONTENT_TYPE = 'application/x-protobuf'
 
-        # Wire header carrying the fully-qualified Protobuf message type (e.g. `acme.orders.v1.ChargeRequest`).
-        TYPE_HEADER = 'Leopard-Proto-Type'
+        # Wire header carrying the fully-qualified Protobuf message class (e.g. `acme.orders.v1.ChargeRequest`).
+        TYPE_HEADER = 'Leopard-Protobuf-Class'
 
         # Builds a Protobuf schema registry backed by a `Google::Protobuf::DescriptorPool`.
         #
